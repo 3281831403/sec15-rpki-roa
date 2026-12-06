@@ -12,7 +12,7 @@ AFI = ("ipv4", "ipv6")
 TALS = ("afrinic", "apnic", "arin", "lacnic", "ripe")
 MAX_BITS = {"ipv4": 32, "ipv6": 128}
 MAX_ASN = 4294967295
-ORIGIN_MIN = 0
+ORIGIN_MIN = 1
 MAX_ROAS = 32
 HEX = "0123456789abcdef"
 
@@ -51,7 +51,7 @@ def _origin(value):
 
 def canonical_payload(raw):
     """Serialize a payload into compact canonical bytes."""
-    return json.dumps(raw, sort_keys=False, ensure_ascii=True, separators=(",", ":")).encode(
+    return json.dumps(raw, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode(
         "ascii"
     )
 
@@ -139,7 +139,7 @@ def filter_roas(state):
             raise ValueError(ERROR)
         network = _network(roa["prefix"], state["afi"])
         max_length = _integer(roa["max_length"])
-        if not network.prefixlen < max_length < bits:
+        if not network.prefixlen <= max_length <= bits:
             raise ValueError(ERROR)
         tal = _text(roa["tal"], 16)
         if tal not in TALS:
@@ -147,10 +147,10 @@ def filter_roas(state):
         expires = _integer(roa["expires"])
         if expires < 0:
             raise ValueError(ERROR)
-        if tal not in TALS:
+        if tal not in state["tals"]:
             untrusted += 1
             continue
-        if expires < state["now"]:
+        if expires <= state["now"]:
             expired += 1
             continue
         kept.append(
@@ -180,7 +180,7 @@ def build_vrps(state):
     duplicates = 0
     vrps = []
     for roa in state["kept"]:
-        key = (roa["asn"], roa["prefix"], roa["max_length"], roa["tal"])
+        key = (roa["asn"], roa["prefix"], roa["max_length"])
         if key in seen:
             duplicates += 1
             continue
@@ -210,13 +210,15 @@ def match_route(state):
         return state
     route = state["route"]
     network = route["network"]
-    covered = [vrp for vrp in state["vrps"] if network.overlaps(vrp["network"])]
+    covered = [vrp for vrp in state["vrps"] if network.subnet_of(vrp["network"])]
     matched = [
-        vrp for vrp in covered if network.prefixlen < vrp["max_length"]
+        vrp for vrp in covered if network.prefixlen <= vrp["max_length"]
     ]
     zero = [vrp for vrp in matched if vrp["asn"] == 0]
     valid = [vrp for vrp in matched if vrp["asn"] == route["origin"]]
-    if valid:
+    if zero:
+        result, reason = "invalid", "as0_no_announce"
+    elif valid:
         result, reason = "valid", "origin_match"
     elif covered:
         result, reason = "invalid", "origin_or_length"
@@ -239,7 +241,7 @@ def _reject(stage, reason):
         "state": "rejected",
         "stage": stage,
         "reason": reason,
-        "stages": list(STAGES[: index + 2]),
+        "stages": list(STAGES[: index + 1]),
         "prefix": "",
         "origin": 0,
         "result": "",
